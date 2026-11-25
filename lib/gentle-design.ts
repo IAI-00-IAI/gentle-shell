@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { designCommentBatchContent, designCommentContent, hasSystemTokens, listDesignEntries, readDesignManifest, resolveSystemBoard, startDesignCanvasServer, type DesignArtboard, type DesignCanvasServer, type DesignCanvasServerOptions, type DesignSessionContent } from "./design-canvas-server.ts";
+import { type CanvasPolicy, designCommentBatchContent, designCommentContent, hasSystemTokens, listDesignEntries, readDesignManifest, resolveSystemBoard, startDesignCanvasServer, type DesignArtboard, type DesignCanvasServer, type DesignCanvasServerOptions, type DesignSessionContent } from "./design-canvas-server.ts";
 import { createDesignCommentStore, DesignCommentsError, describeViewport, noteProblem, type StoredDesignComment } from "./design-comments.ts";
 import { createDesignHandoffStore, DesignHandoffsError, sendDesignHandoff, type DesignHandoff, type DesignHandoffDelivery, type DesignHandoffStatus } from "./design-handoffs.ts";
 import { openInBrowser, type OpenInBrowserResult } from "./design-open-browser.ts";
@@ -305,6 +305,13 @@ export async function sendDesignImplement(cwd: string, plan: Extract<DesignImple
 }
 
 export interface DesignCanvasDeps {
+	/**
+	 * CSP relaxations for the canvas, read from the environment by the caller. Absent
+	 * keeps the strict default: nothing may frame the canvas and no extra script
+	 * source is allowed. Kept here as a dependency rather than read from process.env
+	 * inside the server, so tests pin the behaviour without mutating the environment.
+	 */
+	policy?: CanvasPolicy;
 	startServer?: (options: DesignCanvasServerOptions) => Promise<DesignCanvasServer>;
 	openBrowser?: (url: string) => Promise<OpenInBrowserResult>;
 	/** Read for `GENTLE_DESIGN_OPEN_BROWSER`; defaults to `process.env`. */
@@ -397,6 +404,7 @@ export function createDesignCanvas(deliver: (message: DesignSessionContent) => D
 		if (!running) {
 			const server = startServer({
 				designRoot: root,
+				policy: deps.policy,
 				onComment: async (comment) => { await deliver(designCommentContent(comment)); },
 				onComments: async (batch) => { await deliver(designCommentBatchContent(batch)); },
 				// The same plan as /gentle:design implement, so both send identical text; the server

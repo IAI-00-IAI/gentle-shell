@@ -5,7 +5,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { appendSystemPromptOnce } from "../lib/append-system-prompt.ts";
 import { codemodeReaches, DESIGN_TOOLS_ROUTE, hideBehindCodemode } from "../lib/hidden-tools.ts";
-import type { DesignSessionContent } from "../lib/design-canvas-server.ts";
+import type { CanvasPolicy, DesignSessionContent } from "../lib/design-canvas-server.ts";
 import { DESIGN_COMMENTS_TOOL_NAME, DESIGN_HELP, DESIGN_PROMPT_HINT, DESIGN_SKILL_NAME, DESIGN_SYNC_REQUEST, DESIGN_TOOL_NAME, createDesignCanvas, designRunMessage, designUsage, hasSystemBoard, listDesigns, parseDesignArgs, planDesignImplement, runDesignCommentsTool, runDesignTool, sendDesignImplement, type DesignCanvasDeps, type DesignCommentsToolParams, type DesignToolParams } from "../lib/gentle-design.ts";
 import { DESKTOP_DESIGN_SERVICE_CHANNEL, DESKTOP_DESIGN_SERVICE_SCHEMA, type DesktopDesignService } from "../lib/desktop-rpc-design.ts";
 
@@ -53,6 +53,33 @@ export interface GentleDesignDeps extends DesignCanvasDeps {
 	env?: NodeJS.ProcessEnv;
 }
 
+/**
+ * Reads the canvas CSP relaxations from the environment.
+ *
+ * GENTLE_DESIGN_CANVAS_FRAME_ANCESTORS  space-separated origins allowed to frame the canvas
+ * GENTLE_DESIGN_CANVAS_SCRIPT_SRC       space-separated extra script sources
+ *
+ * Both unset means the strict default. The values are passed through verbatim: they end
+ * up in a CSP header, and silently filtering one would leave the operator with a policy
+ * they did not ask for and could not explain. A trailing semicolon is refused because it
+ * would inject a new directive.
+ */
+function canvasPolicyFromEnv(env: NodeJS.ProcessEnv): CanvasPolicy | undefined {
+	const read = (name: string): string[] | undefined => {
+		const raw = env[name]?.trim();
+		if (!raw) return undefined;
+		const sources = raw.split(/\s+/).filter(Boolean);
+		for (const source of sources) {
+			if (source.includes(";")) throw new Error(`${name} must not contain ';'`);
+		}
+		return sources.length > 0 ? sources : undefined;
+	};
+	const frameAncestors = read("GENTLE_DESIGN_CANVAS_FRAME_ANCESTORS");
+	const scriptSrc = read("GENTLE_DESIGN_CANVAS_SCRIPT_SRC");
+	if (!frameAncestors && !scriptSrc) return undefined;
+	return { frameAncestors, scriptSrc };
+}
+
 /** A stale or replaced context counts as busy, so a comment is queued rather than interrupting. */
 function isIdle(ctx: ExtensionContext | undefined): boolean {
 	try {
@@ -83,7 +110,10 @@ export default function gentleDesign(pi: ExtensionAPI, deps: GentleDesignDeps = 
 		pi.sendUserMessage(message, queued ? { deliverAs: "followUp" } : undefined);
 		return { queued };
 	};
-	const canvas = createDesignCanvas(deliver, deps);
+	// CSP relaxations come from the environment, so a deployment can say where it is
+	// reachable from without patching this package. Unset means the strict default:
+	// nothing may frame the canvas and no extra script source is allowed.
+	const canvas = createDesignCanvas(deliver, { ...deps, policy: canvasPolicyFromEnv(process.env) });
 
 	// Desktop's design slice reaches the canvas only through this versioned,
 	// adapter-shaped seam — the design analogue of the YOLO host-ui adapter. It

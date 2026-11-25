@@ -76,24 +76,45 @@ const BASE_HEADERS = Object.freeze({
 // Canvas and API only: artboards run in an opaque origin, so their own
 // subresources (files, inspector.js) would be blocked by a same-origin CORP.
 const SAME_ORIGIN_ONLY = Object.freeze({ "Cross-Origin-Resource-Policy": "same-origin" });
-const CANVAS_CSP = [
-	"default-src 'none'",
-	"script-src 'self'",
-	"style-src 'self'",
-	"img-src 'self' data:",
-	"connect-src 'self'",
-	// Compare (S15) frames the running app next to its artboard: loopback origins only. No [::1]: CSP host sources
-	// have no IPv6 form, so browsers reject it (and log an error); Compare offers a new tab for such a preview.
-	`frame-src 'self' ${["http", "https"].flatMap((scheme) => ["localhost", "127.0.0.1"].map((host) => `${scheme}://${host}:*`)).join(" ")}`,
-	"base-uri 'none'",
-	"form-action 'none'",
-	// The canvas may be framed by our own surfaces. Ricardo decided this on
-	// 2026-11-25: he needs to open it from Companion and from torre-nueva.net as well
-	// as locally. Naming the origins rather than `*` keeps a page on the open web
-	// from framing the canvas invisibly and capturing clicks — the reason this was
-	// `'none'` to begin with.
-	"frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://torre-nueva.net https://*.torre-nueva.net",
-].join("; ");
+/**
+ * Relaxations a caller may opt into. Empty by default, so an unconfigured install
+ * behaves exactly as before: nothing may frame the canvas and no extra script
+ * source is allowed.
+ */
+export type CanvasPolicy = {
+	/** Extra `frame-ancestors` sources, e.g. "https://torre-nueva.net". */
+	frameAncestors?: string[];
+	/**
+	 * Extra `script-src` sources. `'unsafe-inline'` belongs here when an external
+	 * relay (the Companion bridge) injects an inline script to rewrite URLs: a strict
+	 * `script-src 'self'` blocks that script and the canvas stays blank.
+	 * Opt-in, never a default — it weakens the page's own protection.
+	 */
+	scriptSrc?: string[];
+};
+
+function canvasCsp(policy: CanvasPolicy = {}): string {
+	// 'self' still permits same-origin framing, so an unconfigured canvas keeps
+	// 'none': the default must refuse every frame, not merely unknown ones.
+	const extraAncestors = (policy.frameAncestors ?? []).filter((source) => source.trim() !== "");
+	const frameAncestors = extraAncestors.length === 0
+		? "'none'"
+		: ["'self'", "http://localhost:*", "http://127.0.0.1:*", ...extraAncestors].join(" ");
+	const scriptSrc = ["'self'", ...(policy.scriptSrc ?? []).filter((source) => source.trim() !== "")].join(" ");
+	return [
+		"default-src 'none'",
+		`script-src ${scriptSrc}`,
+		"style-src 'self'",
+		"img-src 'self' data:",
+		"connect-src 'self'",
+		// Compare (S15) frames the running app next to its artboard: loopback origins only. No [::1]: CSP host sources
+		// have no IPv6 form, so browsers reject it (and log an error); Compare offers a new tab for such a preview.
+		`frame-src 'self' ${["http", "https"].flatMap((scheme) => ["localhost", "127.0.0.1"].map((host) => `${scheme}://${host}:*`)).join(" ")}`,
+		"base-uri 'none'",
+		"form-action 'none'",
+		`frame-ancestors ${frameAncestors}`,
+	].join("; ");
+}
 
 /**
  * A comment's screenshot as delivered to the session: `path` is relative to the
@@ -137,6 +158,12 @@ export type DesignCanvasServerOptions = {
 	onImplementPart?: (request: DesignImplementPartRequest) => DesignHandoffDelivery | Promise<DesignHandoffDelivery>;
 	initialSlug?: string;
 	randomToken?: () => string;
+	/**
+	 * CSP relaxations for this canvas. Absent means the strict default: no frame, no
+	 * extra script source. Supplied by whoever starts the server, which is the only
+	 * layer that knows where the canvas is reachable from.
+	 */
+	policy?: CanvasPolicy;
 };
 
 export type DesignCanvasServer = {
@@ -644,7 +671,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		const html = template
 			.replaceAll("{{BASE}}", escapeHtml(base))
 			.replace("{{CONFIG}}", () => scriptJson({ base, slug, delivery: { comment: true, batch: Boolean(options.onComments), implement: Boolean(options.onImplement), variant: Boolean(options.onVariant), part: Boolean(options.onImplementPart) } }));
-		reply(res, 200, html, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": CANVAS_CSP });
+		reply(res, 200, html, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": canvasCsp(options.policy) });
 	}
 
 	async function serveAsset(res: ServerResponse, name: string | null): Promise<void> {

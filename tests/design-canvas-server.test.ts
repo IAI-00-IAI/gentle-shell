@@ -92,7 +92,7 @@ function fixture(t: TestContext) {
 	return { root, outside };
 }
 
-async function start(t: TestContext, extra: { initialSlug?: string; onComment?: DesignCanvasServerOptions["onComment"]; onImplement?: DesignCanvasServerOptions["onImplement"]; onVariant?: DesignCanvasServerOptions["onVariant"]; onImplementPart?: DesignCanvasServerOptions["onImplementPart"] } = {}) {
+async function start(t: TestContext, extra: { initialSlug?: string; policy?: DesignCanvasServerOptions["policy"]; onComment?: DesignCanvasServerOptions["onComment"]; onImplement?: DesignCanvasServerOptions["onImplement"]; onVariant?: DesignCanvasServerOptions["onVariant"]; onImplementPart?: DesignCanvasServerOptions["onImplementPart"] } = {}) {
 	const { root } = fixture(t);
 	const comments: DesignComment[] = [];
 	const batches: DesignComment[][] = [];
@@ -101,6 +101,7 @@ async function start(t: TestContext, extra: { initialSlug?: string; onComment?: 
 	const parts: DesignImplementPartRequest[] = [];
 	const server = await startDesignCanvasServer({
 		designRoot: root,
+		policy: extra.policy,
 		onComment: (comment) => { comments.push(comment); },
 		onComments: (batch) => { batches.push(batch); },
 		onImplement: (request) => { implements_.push(request); },
@@ -175,15 +176,12 @@ test("the canvas page carries a strict CSP and a JSON config, never inline code"
 	assert.match(String(page.headers["content-type"]), /^text\/html/);
 	assert.equal(page.headers["cache-control"], "no-store");
 	assert.equal(page.headers["x-content-type-options"], "nosniff");
-	// The canvas may be framed by our own surfaces (loopback, and torre-nueva.net when
-	// nginx fronts it). It must still never be frameable by an arbitrary site, so the
-	// origins are named rather than `*`: Ricardo decided this on 2026-11-25, needing to
-	// open it from Companion and from the web while keeping clickjacking impossible.
+	// An unconfigured canvas keeps the strictest policy: nothing may frame it and no
+	// extra script source is allowed. Relaxations are opt-in through CanvasPolicy, so
+	// a default install here must be indistinguishable from the original hardening.
 	const csp = String(page.headers["content-security-policy"]);
-	for (const directive of ["default-src 'none'", "script-src 'self'", "base-uri 'none'", "form-action 'none'"]) assert.ok(csp.includes(directive), directive);
-	assert.ok(csp.includes("frame-ancestors"), "frame-ancestors present");
-	assert.ok(!csp.includes("frame-ancestors *") && !csp.includes("frame-ancestors 'none'"), "frame-ancestors names origins, never wildcard or none");
-	assert.ok(csp.includes("http://127.0.0.1:*") && csp.includes("https://torre-nueva.net"), "loopback and the web origin are allowed");
+	for (const directive of ["default-src 'none'", "script-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"]) assert.ok(csp.includes(directive), directive);
+	assert.ok(!csp.includes("frame-ancestors *"), "never a wildcard");
 	assert.ok(!csp.includes("unsafe-inline") && !csp.includes("unsafe-eval"));
 	const config = /<script id="gd-config" type="application\/json">([^<]*)<\/script>/.exec(page.body);
 	assert.ok(config, "config script present");
@@ -1352,9 +1350,7 @@ test("the canvas CSP frames only loopback previews, and the artboard CSP is unch
 		"frame-src 'self' http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*",
 		"base-uri 'none'",
 		"form-action 'none'",
-		// Named origins, not `*`: the canvas can be framed by our own surfaces and by
-		// nothing else. A wildcard here would let any site capture canvas clicks.
-		"frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://torre-nueva.net https://*.torre-nueva.net",
+		"frame-ancestors 'none'",
 	].join("; "));
 	assert.equal(String((await rawRequest(port, `${base}files/alpha/01-hero.html`)).headers["content-security-policy"]), [
 		"sandbox allow-scripts",
@@ -1944,4 +1940,15 @@ test("canvas-layout S17: an edited comment's message names it as an edit and quo
 test("describeWatchFailure names the exhausted inotify limit (gentle-shell#3156)", () => {
 	assert.match(describeWatchFailure(Object.assign(new Error("watch failed"), { code: "ENOSPC" })), /fs\.watch failed: ENOSPC .*fs\.inotify\.max_user_watches/);
 	assert.match(describeWatchFailure(new Error("boom")), /fs\.watch failed: /);
+});
+
+test("a configured canvas names the extra frame and script sources, never a wildcard", async (t) => {
+	const { port, base } = await start(t, {
+		// Explicit opt-in: the web origin may frame it and the relay's inline shim may run.
+		policy: { frameAncestors: ["https://torre-nueva.net"], scriptSrc: ["'unsafe-inline'"] },
+	});
+	const csp = String((await rawRequest(port, base)).headers["content-security-policy"]);
+	assert.ok(csp.includes("frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://torre-nueva.net"), csp);
+	assert.ok(csp.includes("script-src 'self' 'unsafe-inline'"), csp);
+	assert.ok(!csp.includes("frame-ancestors *"), "never a wildcard");
 });
