@@ -17,6 +17,11 @@ import { DesignPartsError, createDesignPartStore, sendDesignPart, type DesignPar
 // this server's own Origin, and files resolve by realpath inside designRoot.
 
 const HOST = "127.0.0.1";
+// Hosts the canvas accepts. Loopback always; torre-nueva.net because nginx fronts it
+// on the same machine and forwards this header. Keep the list explicit: anything
+// else is a misdirected request and gets 421, which is what protects the token in
+// the path from being replayed against a different host.
+const ALLOWED_HOSTS = ["torre-nueva.net", "www.torre-nueva.net"];
 /** Design directory names the canvas serves: kebab-case, never a dot or path segment. */
 export const DESIGN_SLUG = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -82,7 +87,12 @@ const CANVAS_CSP = [
 	`frame-src 'self' ${["http", "https"].flatMap((scheme) => ["localhost", "127.0.0.1"].map((host) => `${scheme}://${host}:*`)).join(" ")}`,
 	"base-uri 'none'",
 	"form-action 'none'",
-	"frame-ancestors 'none'",
+	// The canvas may be framed by our own surfaces. Ricardo decided this on
+	// 2026-11-25: he needs to open it from Companion and from torre-nueva.net as well
+	// as locally. Naming the origins rather than `*` keeps a page on the open web
+	// from framing the canvas invisibly and capturing clicks — the reason this was
+	// `'none'` to begin with.
+	"frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://torre-nueva.net https://*.torre-nueva.net",
 ].join("; ");
 
 /**
@@ -994,7 +1004,8 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 
 	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const host = req.headers.host;
-		if (host !== `${HOST}:${port}` && host !== `localhost:${port}`) return reply(res, 421, { error: "misdirected" });
+		const acceptable = host === `${HOST}:${port}` || host === `localhost:${port}` || (host !== undefined && ALLOWED_HOSTS.includes(host));
+		if (!acceptable) return reply(res, 421, { error: "misdirected" });
 		const raw = String(req.url ?? "");
 		if (!raw.startsWith("/")) return reply(res, 404, { error: "not-found" });
 		const mark = raw.indexOf("?");
@@ -1135,7 +1146,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 	}
 	port = address.port;
 	origin = `http://${HOST}:${port}`;
-	ownOrigins = new Set([origin, `http://localhost:${port}`]);
+	ownOrigins = new Set([origin, `http://localhost:${port}`, ...ALLOWED_HOSTS.flatMap((name) => [`https://${name}`, `http://${name}`])]);
 	await ensureWatcher();
 
 	function close(): Promise<void> {

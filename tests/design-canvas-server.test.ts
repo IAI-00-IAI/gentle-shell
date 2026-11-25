@@ -175,8 +175,15 @@ test("the canvas page carries a strict CSP and a JSON config, never inline code"
 	assert.match(String(page.headers["content-type"]), /^text\/html/);
 	assert.equal(page.headers["cache-control"], "no-store");
 	assert.equal(page.headers["x-content-type-options"], "nosniff");
+	// The canvas may be framed by our own surfaces (loopback, and torre-nueva.net when
+	// nginx fronts it). It must still never be frameable by an arbitrary site, so the
+	// origins are named rather than `*`: Ricardo decided this on 2026-11-25, needing to
+	// open it from Companion and from the web while keeping clickjacking impossible.
 	const csp = String(page.headers["content-security-policy"]);
-	for (const directive of ["default-src 'none'", "script-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "form-action 'none'"]) assert.ok(csp.includes(directive), directive);
+	for (const directive of ["default-src 'none'", "script-src 'self'", "base-uri 'none'", "form-action 'none'"]) assert.ok(csp.includes(directive), directive);
+	assert.ok(csp.includes("frame-ancestors"), "frame-ancestors present");
+	assert.ok(!csp.includes("frame-ancestors *") && !csp.includes("frame-ancestors 'none'"), "frame-ancestors names origins, never wildcard or none");
+	assert.ok(csp.includes("http://127.0.0.1:*") && csp.includes("https://torre-nueva.net"), "loopback and the web origin are allowed");
 	assert.ok(!csp.includes("unsafe-inline") && !csp.includes("unsafe-eval"));
 	const config = /<script id="gd-config" type="application\/json">([^<]*)<\/script>/.exec(page.body);
 	assert.ok(config, "config script present");
@@ -1345,7 +1352,9 @@ test("the canvas CSP frames only loopback previews, and the artboard CSP is unch
 		"frame-src 'self' http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*",
 		"base-uri 'none'",
 		"form-action 'none'",
-		"frame-ancestors 'none'",
+		// Named origins, not `*`: the canvas can be framed by our own surfaces and by
+		// nothing else. A wildcard here would let any site capture canvas clicks.
+		"frame-ancestors 'self' http://localhost:* http://127.0.0.1:* https://torre-nueva.net https://*.torre-nueva.net",
 	].join("; "));
 	assert.equal(String((await rawRequest(port, `${base}files/alpha/01-hero.html`)).headers["content-security-policy"]), [
 		"sandbox allow-scripts",
