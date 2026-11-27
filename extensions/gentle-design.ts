@@ -61,17 +61,14 @@ export interface GentleDesignDeps extends DesignCanvasDeps {
  *
  * Both unset means the strict default. The values are passed through verbatim: they end
  * up in a CSP header, and silently filtering one would leave the operator with a policy
- * they did not ask for and could not explain. A trailing semicolon is refused because it
- * would inject a new directive.
+ * they did not ask for and could not explain. The server owns the refusal of a value that
+ * stops being one source, so the same rule holds whichever layer builds the policy.
  */
 function canvasPolicyFromEnv(env: NodeJS.ProcessEnv): CanvasPolicy | undefined {
 	const read = (name: string): string[] | undefined => {
 		const raw = env[name]?.trim();
 		if (!raw) return undefined;
 		const sources = raw.split(/\s+/).filter(Boolean);
-		for (const source of sources) {
-			if (source.includes(";")) throw new Error(`${name} must not contain ';'`);
-		}
 		return sources.length > 0 ? sources : undefined;
 	};
 	const frameAncestors = read("GENTLE_DESIGN_CANVAS_FRAME_ANCESTORS");

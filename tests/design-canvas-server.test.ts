@@ -1952,3 +1952,28 @@ test("a configured canvas names the extra frame and script sources, never a wild
 	assert.ok(csp.includes("script-src 'self' 'unsafe-inline'"), csp);
 	assert.ok(!csp.includes("frame-ancestors *"), "never a wildcard");
 });
+
+// The relaxations must be policy-shaped, not deployment-shaped: a canvas that names its own
+// framers accepts exactly those Hosts and Origin, and no domain is hardcoded in the source.
+test("the configured frame origins are the hosts and origins the canvas accepts", async (t) => {
+	const { port, base, comments } = await start(t, { policy: { frameAncestors: ["https://operator.example"] } });
+	assert.equal((await rawRequest(port, base, { host: "operator.example" })).status, 200);
+	const write = await rawRequest(port, `/${TOKEN}/api/comments`, { method: "POST", headers: { Origin: "https://operator.example", "Content-Type": "application/json" }, host: "operator.example", body: JSON.stringify(VALID) });
+	assert.equal(write.status, 202, "the framing origin may also write");
+	assert.equal(comments.length, 1);
+	// Every origin the canvas did not name stays refused on both gates.
+	assert.equal((await rawRequest(port, base, { host: "torre-nueva.net" })).status, 421);
+	assert.equal((await rawRequest(port, base, { host: "evil.example" })).status, 421);
+	const foreign = await rawRequest(port, `/${TOKEN}/api/comments`, { method: "POST", headers: { Origin: "https://evil.example", "Content-Type": "application/json" }, host: "operator.example", body: JSON.stringify(VALID) });
+	assert.equal(foreign.status, 403);
+	assert.equal(comments.length, 1, "a refused write stores nothing");
+});
+
+// The server owns the header, so it must refuse a value that stops being one directive —
+// the env reader is one caller, not the boundary.
+test("the server refuses a policy value that would add a directive or a wildcard", async (t) => {
+	for (const bad of ["*", "'self'; object-src *", "https://a.example;report-uri https://evil.example"]) {
+		await assert.rejects(start(t, { policy: { frameAncestors: [bad] } }), /frameAncestors/, bad);
+		await assert.rejects(start(t, { policy: { scriptSrc: [bad] } }), /scriptSrc/, bad);
+	}
+});

@@ -17,11 +17,6 @@ import { DesignPartsError, createDesignPartStore, sendDesignPart, type DesignPar
 // this server's own Origin, and files resolve by realpath inside designRoot.
 
 const HOST = "127.0.0.1";
-// Hosts the canvas accepts. Loopback always; torre-nueva.net because nginx fronts it
-// on the same machine and forwards this header. Keep the list explicit: anything
-// else is a misdirected request and gets 421, which is what protects the token in
-// the path from being replayed against a different host.
-const ALLOWED_HOSTS = ["torre-nueva.net", "www.torre-nueva.net"];
 /** Design directory names the canvas serves: kebab-case, never a dot or path segment. */
 export const DESIGN_SLUG = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -82,7 +77,7 @@ const SAME_ORIGIN_ONLY = Object.freeze({ "Cross-Origin-Resource-Policy": "same-o
  * source is allowed.
  */
 export type CanvasPolicy = {
-	/** Extra `frame-ancestors` sources, e.g. "https://torre-nueva.net". */
+	/** Extra `frame-ancestors` sources, e.g. "https://design.example.com". */
 	frameAncestors?: string[];
 	/**
 	 * Extra `script-src` sources. `'unsafe-inline'` belongs here when an external
@@ -93,14 +88,62 @@ export type CanvasPolicy = {
 	scriptSrc?: string[];
 };
 
-function canvasCsp(policy: CanvasPolicy = {}): string {
+/**
+ * The frame ancestors a canvas accepts, resolved once at start. The header, the Host gate
+ * and the Origin gate read this same value: a canvas relaxed in one place and refusing the
+ * request in another is a canvas that loads blank, which is how a deployment domain ended
+ * up hardcoded in this file to begin with.
+ */
+type FrameAllow = { origins: Set<string>; hosts: Set<string> };
+
+/** The sources an unconfigured canvas still allows once a policy names others: itself and loopback. */
+const LOOPBACK_FRAME_SOURCES = ["'self'", "http://localhost:*", "http://127.0.0.1:*"];
+
+/** Refuses a value that stops being one source: a directive separator, or a wildcard no gate can be derived from. */
+function refusePolicyValue(name: string, source: string): string {
+	if (source.includes(";")) throw new Error(`${name} must not contain ';'`);
+	if (source.includes("*")) throw new Error(`${name} must name an exact origin, not a wildcard: ${JSON.stringify(source)}`);
+	return source;
+}
+
+/**
+ * Validates the policy and derives the Host and Origin allow-list from it. A value that is not
+ * an http(s) origin fails here, at start, rather than becoming a header nobody can explain.
+ */
+function resolvePolicy(policy: CanvasPolicy = {}): { policy: CanvasPolicy; frames: FrameAllow } {
+	const clean = (name: string, sources: string[] | undefined): string[] =>
+		(sources ?? []).map((source) => source.trim()).filter((source) => source !== "").map((source) => refusePolicyValue(name, source));
+	const frameAncestors = clean("frameAncestors", policy.frameAncestors);
+	const scriptSrc = clean("scriptSrc", policy.scriptSrc);
+	const origins = new Set<string>();
+	const hosts = new Set<string>();
+	for (const source of frameAncestors) {
+		let url: URL;
+		try {
+			url = new URL(source);
+		} catch {
+			throw new Error(`frameAncestors must be an http(s) origin, got ${JSON.stringify(source)}`);
+		}
+		if ((url.protocol !== "http:" && url.protocol !== "https:") || url.hostname === "") {
+			throw new Error(`frameAncestors must be an http(s) origin, got ${JSON.stringify(source)}`);
+		}
+		origins.add(url.origin);
+		// A proxy may forward the Host header with or without the port, so both forms are acceptable.
+		hosts.add(url.host);
+		hosts.add(url.hostname);
+	}
+	return { policy: { frameAncestors, scriptSrc }, frames: { origins, hosts } };
+}
+
+function canvasCsp(policy: CanvasPolicy, frames: FrameAllow): string {
 	// 'self' still permits same-origin framing, so an unconfigured canvas keeps
 	// 'none': the default must refuse every frame, not merely unknown ones.
-	const extraAncestors = (policy.frameAncestors ?? []).filter((source) => source.trim() !== "");
-	const frameAncestors = extraAncestors.length === 0
+	const frameAncestors = frames.origins.size === 0
 		? "'none'"
-		: ["'self'", "http://localhost:*", "http://127.0.0.1:*", ...extraAncestors].join(" ");
-	const scriptSrc = ["'self'", ...(policy.scriptSrc ?? []).filter((source) => source.trim() !== "")].join(" ");
+		// Loopback stays in: Companion frames the canvas from its own localhost port, which the
+		// named origins cannot express.
+		: [...LOOPBACK_FRAME_SOURCES, ...(policy.frameAncestors ?? [])].join(" ");
+	const scriptSrc = ["'self'", ...(policy.scriptSrc ?? [])].join(" ");
 	return [
 		"default-src 'none'",
 		`script-src ${scriptSrc}`,
@@ -565,6 +608,8 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 	if (typeof options.designRoot !== "string" || !isAbsolute(options.designRoot)) throw new Error("designRoot must be an absolute path");
 	if (typeof options.onComment !== "function") throw new Error("onComment must be a function");
 	if (options.initialSlug !== undefined && !SLUG.test(options.initialSlug)) throw new Error("initialSlug must be kebab-case");
+	// Validated before anything is bound: a policy that cannot be honoured fails here, at start.
+	const { policy, frames } = resolvePolicy(options.policy);
 	const token = (options.randomToken ?? (() => randomBytes(24).toString("base64url")))();
 	if (!TOKEN_SHAPE.test(token)) throw new Error("token must be 16-128 base64url characters");
 	const designRoot = options.designRoot;
@@ -671,7 +716,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 		const html = template
 			.replaceAll("{{BASE}}", escapeHtml(base))
 			.replace("{{CONFIG}}", () => scriptJson({ base, slug, delivery: { comment: true, batch: Boolean(options.onComments), implement: Boolean(options.onImplement), variant: Boolean(options.onVariant), part: Boolean(options.onImplementPart) } }));
-		reply(res, 200, html, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": canvasCsp(options.policy) });
+		reply(res, 200, html, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": canvasCsp(policy, frames) });
 	}
 
 	async function serveAsset(res: ServerResponse, name: string | null): Promise<void> {
@@ -1031,7 +1076,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 
 	async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		const host = req.headers.host;
-		const acceptable = host === `${HOST}:${port}` || host === `localhost:${port}` || (host !== undefined && ALLOWED_HOSTS.includes(host));
+		const acceptable = host === `${HOST}:${port}` || host === `localhost:${port}` || (host !== undefined && frames.hosts.has(host));
 		if (!acceptable) return reply(res, 421, { error: "misdirected" });
 		const raw = String(req.url ?? "");
 		if (!raw.startsWith("/")) return reply(res, 404, { error: "not-found" });
@@ -1173,7 +1218,7 @@ export async function startDesignCanvasServer(options: DesignCanvasServerOptions
 	}
 	port = address.port;
 	origin = `http://${HOST}:${port}`;
-	ownOrigins = new Set([origin, `http://localhost:${port}`, ...ALLOWED_HOSTS.flatMap((name) => [`https://${name}`, `http://${name}`])]);
+	ownOrigins = new Set([origin, `http://localhost:${port}`, ...frames.origins]);
 	await ensureWatcher();
 
 	function close(): Promise<void> {
