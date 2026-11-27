@@ -57,7 +57,7 @@ export type CanvasPolicy = {
 startDesignCanvasServer({ designRoot, onComment, policy })
 ```
 
-Razón: el servidor es hoy puro respecto al entorno, y sus 94 tests lo verifican sin
+Razón: el servidor es hoy puro respecto al entorno, y sus 96 tests lo verifican sin
 tocar variables. Leer `process.env` dentro rompería esa propiedad y haría los tests
 dependientes del entorno de quien los ejecuta.
 
@@ -67,10 +67,10 @@ tiene acceso a `process.env` y es donde vive la configuración de despliegue.
 ## El default debe seguir siendo estricto
 
 ```ts
-const extraAncestors = (policy.frameAncestors ?? []).filter((s) => s.trim() !== "");
-const frameAncestors = extraAncestors.length === 0
+// Resuelto una vez al arrancar; la cabecera y las dos guardas leen este mismo valor.
+const frameAncestors = frames.origins.size === 0
 	? "'none'"                                  // sin configurar: sigue prohibido
-	: ["'self'", "http://localhost:*", "http://127.0.0.1:*", ...extraAncestors].join(" ");
+	: [...LOOPBACK_FRAME_SOURCES, ...policy.frameAncestors].join(" ");
 ```
 
 **`'none'` y no `'self'` en el default.** `'self'` seguiría permitiendo enmarcar el
@@ -79,12 +79,14 @@ seguir rechazando **todo** marco, como hoy.
 
 ## Seguridad: lo que esto no abre
 
-- **Nunca `*`.** El test lo comprueba explícitamente.
+- **Nunca `*`.** Se rechaza al arrancar, y el test lo comprueba explícitamente: no solo
+  que `torre-nueva.net` no aparezca, sino que `*` y una directiva inyectada fallen.
 - **`'unsafe-inline'` es opt-in**, nunca default. Quien lo activa sabe que está
   permitiendo script inline.
-- **Los valores pasan literalmente** tras rechazar `;`, que inyectaría una directiva
-  nueva en la cabecera. Filtrar en silencio dejaría al operador con una política que no
-  pidió y no puede explicar.
+- **Un valor pasa literalmente si es un origen exacto.** Se rechaza al arrancar si lleva
+  `;`, que inyectaría una directiva nueva, o `*`, del que no se puede derivar ninguna
+  guarda. Filtrar en silencio dejaría al operador con una política que no pidió y no
+  puede explicar.
 - Un valor inválido **falla al arrancar**, no se ignora.
 
 ## Los otros dos cambios que hacen falta con `frame-ancestors`
@@ -92,29 +94,35 @@ seguir rechazando **todo** marco, como hoy.
 Relajar el CSP **no basta**. El servidor tiene dos guardas más que rechazan la petición
 antes de llegar a la página:
 
-| Guarda | Línea | Comportamiento | Cambio propuesto |
+| Guarda | Línea | Comportamiento | Cambio |
 |---|---|---|---|
-| Comprobación de `Host` | `handle()` | 421 si el host no es loopback | aceptar los hosts de `frameAncestors` |
-| `ownOrigins` | `start()` | 403 en POST si el `Origin` no está | añadir los orígenes de `frameAncestors` |
+| Comprobación de `Host` | `handle()` | 421 si el host no es loopback | acepta los hosts de `frameAncestors` |
+| `ownOrigins` | `start()` | 403 en POST si el `Origin` no está | incluye los orígenes de `frameAncestors` |
 
 Sin los tres, el canvas carga en blanco o falla al comentar. **Es un solo cambio
 conceptual —"de dónde es alcanzable este canvas"— expresado en tres sitios**, y por eso
-conviene que salga de una sola opción.
+sale de un único valor: `FrameAllow`, resuelto una vez al arrancar y leído por la
+cabecera y por las dos guardas. Un `frameAncestors` que no sea un origen http(s)
+completo, o que sea `*`, se rechaza al arrancar porque no se puede derivar una guarda de
+él.
 
 ## Verificación
 
 ```
-tests/design-canvas-*.test.ts    554 pass, 0 fail
-tests/gentle-design*.test.ts      91 pass, 0 fail
+tests/design-canvas-*.test.ts    556 pass, 0 fail
+tests/gentle-design*.test.ts      94 pass, 0 fail
 tsc --noEmit                      sin errores en los ficheros tocados
 ```
 
-Dos tests nuevos, uno por dirección:
+Tres tests nuevos, uno por dirección:
 
 1. **Sin política**, la cabecera es idéntica a la de antes: `frame-ancestors 'none'`,
-   `script-src 'self'`.
+   `script-src 'self'`. Comprobado además con una ejecución diferencial contra `main`
+   sobre un árbol temporal: la cabecera sale byte a byte igual.
 2. **Con política**, nombra los orígenes y añade la fuente de script, y **nunca emite
    `frame-ancestors *`**.
+3. **La política es la que decide quién escribe**: el `Origin` nombrado recibe 202 al
+   comentar, y un `Host` que la política no nombra sigue recibiendo 421.
 
 ## Sobre el issue existente
 
@@ -122,12 +130,22 @@ Antes de abrir nada conviene buscar en `Gentleman-Programming/gentle-shell` si y
 una petición de "permitir embeber el canvas" o "CSP configurable". Si existe, esta
 propuesta va como comentario allí en lugar de como issue nuevo.
 
+Conviene mirar también `lib/design-canvas-server.ts` en el `main` actual: ya hay una
+relajación `frame-ancestors` hacia loopback para otro contexto, así que parte de esta
+conversación puede estar empezada upstream.
+
 ## Estado en el fork
 
-Rama `feat/canvas-frame-ancestors`, dos commits:
+Rama `feat/canvas-frame-ancestors`, tres commits (hashes tras sincronizar con `main`):
 
-- `5975f9876` — los tres cambios funcionales, con `torre-nueva.net` incrustado
-- `d9f8db50f` — los mismos, convertidos en `CanvasPolicy` configurable
+- `2635ea464` — los tres cambios funcionales, con el dominio de un despliegue incrustado
+- `fac8b4522` — los mismos, convertidos en `CanvasPolicy` configurable
+- `65ed5a02c` — los guards derivados de la política y el rechazo movido al servidor
 
-**El primero no debe proponerse hacia arriba.** El segundo sí: no menciona ningún
-dominio concreto y su default es el actual.
+**Ni el primero ni el segundo deben proponerse hacia arriba tal cual.**
+
+El segundo anunciaba que quitaba el dominio, pero no lo hacía: `ALLOWED_HOSTS` seguía
+en el código y el `Host` y `ownOrigins` seguían cableados a él, así que la política
+relajaba la cabecera y el servidor seguía respondiendo 421 y 403. El tercero es el que
+lo resuelve, y es el único proponible: no menciona ningún dominio, deriva los tres
+sitios de la misma política, y sin configurar es idéntico al original.
