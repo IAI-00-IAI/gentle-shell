@@ -3,7 +3,8 @@ type: Proposal
 title: "Configurable canvas CSP: frame-ancestors and script-src (proposal for gentle-shell upstream)"
 description: "The design canvas hardcodes frame-ancestors 'none' and script-src 'self', so it cannot be embedded by any deployment's own surfaces and an external relay's inline shim is blocked. Proposal: two opt-in environment variables with the strict default unchanged."
 tags: [proposal, gentle-shell, canvas, csp, upstream]
-status: proposed
+status: rejected
+superseded: "2026-11-27 — the canvas is not framed. Companion opens it in a tab, which is the documented pattern (docs/gentle-shell.md, Framing). The analysis stays for the record — in particular the artboard limitation, which is why this was not the simple change it appeared to be."
 author: ORQ
 generated: 2026-11-25
 target: "IAI-00-IAI/gentle-shell (fork); proposed upstream"
@@ -28,6 +29,39 @@ exactamente el actual.**
 GENTLE_DESIGN_CANVAS_FRAME_ANCESTORS  # orígenes que pueden enmarcar el canvas
 GENTLE_DESIGN_CANVAS_SCRIPT_SRC       # fuentes de script adicionales
 ```
+
+## Esto no introduce la relajación: la hace configurable
+
+**Alan ya relaja `frame-ancestors` en este servidor.** `origin/main:lib/design-canvas-server.ts:654`,
+desde el commit original `23bc81271 feat(design): add local design canvas with comments`:
+
+```ts
+frame-ancestors http://${HOST}:${port} http://localhost:${port}
+```
+
+Eso es el **artboard**, no la página del canvas. La página sigue a `'none'` (`:85`), y con
+razón: es la UI del canvas. El artboard es contenido de un diseño, y ahí el criterio ya
+establecido es "solo loopback, porque el servidor solo escucha en loopback".
+
+**Este cambio no discute ese criterio: lo hace configurable, con lo de hoy como defecto
+byte a byte.** No es "abrid esto"; es "haced configurable lo que ya está abierto a
+loopback".
+
+## La alternativa que hay que considerar antes: una pestaña
+
+El patrón documentado por Alan para lo que no se puede enmarcar es **abrir en pestaña**,
+no relajar la cabecera. `origin/main:docs/gentle-shell.md:525`:
+
+> *"An app that refuses to be framed (`X-Frame-Options` or `frame-ancestors`) still opens
+> with **Open in new tab**, which the Compare view always shows."*
+
+**Si el objetivo es solo ver el canvas desde otra superficie, una pestaña ya lo resuelve y
+no hace falta tocar nada.** El CSP solo aporta valor si de verdad se quiere el canvas
+**dentro** de un frame, con las interacciones integradas. Conviene decidirlo antes de
+proponer esto, porque cambia si esta propuesta es necesaria.
+
+Y no basta con el CSP para tener el canvas usable enmarcado: **los artboards no se
+resuelven aquí** (ver la limitación conocida más abajo).
 
 ## Por qué variables de entorno y no código
 
@@ -109,6 +143,40 @@ sale de un único valor: `FrameAllow`, resuelto una vez al arrancar y leído por
 cabecera y por las dos guardas. Un `frameAncestors` que no sea un origen http(s)
 completo, o que contenga `*`, se rechaza al arrancar porque no se puede derivar una
 guarda de él.
+
+### KNOWN LIMITATION — artboards under an external frame
+
+Con este cambio, el canvas **sí** puede ser enmarcado por un origen nombrado en la
+política. **Sus artboards no**: `artboardCsp` (`lib/design-canvas-server.ts:728`) fija
+`frame-ancestors` a loopback, así que un artboard servido bajo cualquier otro origen lo
+bloquea el navegador.
+
+Observado con una sonda, no deducido:
+
+```
+CANVAS    via operator.example: 'self' http://localhost:* http://127.0.0.1:* https://operator.example
+ARTBOARD  via operator.example: http://127.0.0.1:35755 http://localhost:35755
+```
+
+**Efecto:** el canvas enmarcado se dibuja, pero sus artboards salen en blanco.
+
+**Esto es deliberado y queda fuera de este cambio.** Hacer `artboardCsp` policy-aware
+significa decidir si un origen externo puede enmarcar **contenido de diseño arbitrario**
+—HTML y JS de un diseño, no la UI del canvas—, que es una decisión de seguridad distinta
+de "dónde es alcanzable el canvas". **No es deuda técnica: es una decisión que no se ha
+tomado.** Si alguien necesita los artboards usables bajo un origen externo, esa decisión
+va primero.
+
+### Estado de esa decisión
+
+**Decidido por quien mantiene este fork (2026-11-27):** `artboardCsp` **no se toca** por
+ahora; la decisión de seguridad se piensa con calma. Este cambio se propone igual, con el
+límite declarado arriba, **para que nadie se encuentre el fallo sin explicación** cuando
+ocurra.
+
+Es decir: este documento describe lo que el cambio hace y lo que deliberadamente no hace.
+Un artboard que no se dibuja bajo un origen externo **no es un defecto de este cambio**;
+es el resultado de una puerta que sigue cerrada a propósito.
 
 ## Verificación
 
