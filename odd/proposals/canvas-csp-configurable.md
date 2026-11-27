@@ -79,8 +79,12 @@ seguir rechazando **todo** marco, como hoy.
 
 ## Seguridad: lo que esto no abre
 
-- **Nunca `*`.** Se rechaza al arrancar, y el test lo comprueba explícitamente: no solo
-  que `torre-nueva.net` no aparezca, sino que `*` y una directiva inyectada fallen.
+- **Nunca un comodín.** `frame-ancestors` acepta **solo orígenes http(s) exactos**. `*`,
+  `'self'` y cualquier origen que contenga `*` se rechazan al arrancar, y el test lo
+  comprueba explícitamente: no solo que el dominio de un despliegue no aparezca, sino que
+  `*` y una directiva inyectada fallen. La alternativa —admitir comodín de subdominio—
+  se evaluó y se descartó por decisión del responsable del proyecto: un origen exacto es
+  suficiente para los casos reales y deja un guard que se explica en una línea.
 - **`'unsafe-inline'` es opt-in**, nunca default. Quien lo activa sabe que está
   permitiendo script inline.
 - **Un valor pasa literalmente si es un origen exacto.** Se rechaza al arrancar si lleva
@@ -103,8 +107,8 @@ Sin los tres, el canvas carga en blanco o falla al comentar. **Es un solo cambio
 conceptual —"de dónde es alcanzable este canvas"— expresado en tres sitios**, y por eso
 sale de un único valor: `FrameAllow`, resuelto una vez al arrancar y leído por la
 cabecera y por las dos guardas. Un `frameAncestors` que no sea un origen http(s)
-completo, o que sea `*`, se rechaza al arrancar porque no se puede derivar una guarda de
-él.
+completo, o que contenga `*`, se rechaza al arrancar porque no se puede derivar una
+guarda de él.
 
 ## Verificación
 
@@ -136,16 +140,29 @@ conversación puede estar empezada upstream.
 
 ## Estado en el fork
 
-Rama `feat/canvas-frame-ancestors`, tres commits (hashes tras sincronizar con `main`):
+**Lo que se propone upstream es exactamente la suma `65ed5a02c`, más la corrección de
+este documento (`254a3f3a8`) si se incluye la prosa. Nada anterior.**
 
-- `2635ea464` — los tres cambios funcionales, con el dominio de un despliegue incrustado
-- `fac8b4522` — los mismos, convertidos en `CanvasPolicy` configurable
-- `65ed5a02c` — los guards derivados de la política y el rechazo movido al servidor
+Rama `feat/canvas-frame-ancestors`, cinco commits sobre `main` sincronizado
+(`d4c88c7f1`, tag `v5.0.0`):
 
-**Ni el primero ni el segundo deben proponerse hacia arriba tal cual.**
+| Commit | Qué es | ¿Va upstream? |
+|---|---|---|
+| `2635ea464` | los tres cambios funcionales, con el dominio de un despliegue incrustado | **no** |
+| `fac8b4522` | los mismos, como `CanvasPolicy`; hereda el dominio, no lo quita | **no** |
+| `12a6e3ae3` | esta propuesta, primera versión | no |
+| `65ed5a02c` | los guards derivados de la política y el rechazo movido al servidor | **sí** |
+| `254a3f3a8` | esta propuesta, corregida tras la revisión | sí, junto al anterior |
 
-El segundo anunciaba que quitaba el dominio, pero no lo hacía: `ALLOWED_HOSTS` seguía
-en el código y el `Host` y `ownOrigins` seguían cableados a él, así que la política
-relajaba la cabecera y el servidor seguía respondiendo 421 y 403. El tercero es el que
-lo resuelve, y es el único proponible: no menciona ningún dominio, deriva los tres
-sitios de la misma política, y sin configurar es idéntico al original.
+Cómo leer esa tabla sin equivocarse: **ningún commit intermedio es proponible por
+separado.** `fac8b4522` anuncia que quita el dominio y no lo hace —`ALLOWED_HOSTS`
+seguía en el código y el `Host` y `ownOrigins` seguían cableados a él—, así que la
+política relajaba la cabecera mientras el servidor seguía respondiendo 421 y 403.
+`65ed5a02c` es el que lo resuelve: borra la lista cableada, deriva los tres sitios del
+mismo valor resuelto al arrancar, y sin configurar deja una cabecera byte a byte igual a
+la de `main`.
+
+Un PR upstream, por tanto, no es un `cherry-pick` de un commit de esta rama: es el
+cambio de `65ed5a02c` reescrito sobre `main` limpio. Se comprobó que `fac8b4522` no
+aplica limpio sobre `main` (conflicta en dos ficheros por contexto arrastrado del primer
+commit), y `65ed5a02c` arrastra el mismo contexto.
