@@ -1350,6 +1350,27 @@ test("current native process boundary preserves caps, timeout classes, and sanit
 	);
 });
 
+async function sanitizedStderr(stderr: string): Promise<string> {
+	const queue = queuedAdapter([{ stdout: JSON.stringify(currentStatusFixture()), stderr }]);
+	const error = await client(queue.adapter).targetStatus({ cwd: "/repo" }).then(
+		() => assert.fail("unexpected stderr must reject with sanitized diagnostics"),
+		(rejection: unknown) => rejection,
+	);
+	assert.ok(error instanceof NativeReviewCliError, "unexpected stderr rejects with the typed CLI error");
+	return String(error.diagnostics.stderr ?? "");
+}
+
+test("sanitized diagnostics delete terminal control sequences instead of naming them", async () => {
+	// Pi writes its cursor markers as APC strings: `pi:c` opens the span and
+	// `pi:/fc` closes it. They are control data, never text, so a renderer that
+	// loses their ESC/BEL bytes must not be left with `pi:cpi:/fc` to display.
+	assert.equal(await sanitizedStderr("before \x1b_pi:c\x07mid\x1b_pi:/fc\x07after"), "before midafter");
+	// The DCS/SOS/PM/APC family terminated by ST is control data too.
+	assert.equal(await sanitizedStderr("before \x1bP1;2|payload\x1b\\after"), "before after");
+	assert.equal(await sanitizedStderr("before \x1b]8;;https://example.invalid/x\x07after"), "before after");
+	assert.equal(await sanitizedStderr("before \x1b[31mred\x1b[0m after"), "before red after");
+});
+
 test("authority inventory accepts compact discarded work and historical entry statuses", async () => {
 	const repository = process.cwd();
 	const discardedWork = { captured_lens_results: [], findings_present: false };

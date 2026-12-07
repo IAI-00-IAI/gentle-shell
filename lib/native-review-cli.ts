@@ -1277,10 +1277,18 @@ function sanitizeNativeDiagnosticText(value: string, limit = NATIVE_DIAGNOSTIC_T
 			// Redact that suffix rather than leak trailing path components.
 			.replace(/"(?:[A-Za-z]:[\\/]|\/)[^"\r\n]*"|'(?:[A-Za-z]:[\\/]|\/)[^'\r\n]*'|(?:[A-Za-z]:[\\/]|\/)[^\r\n]*/g, "[REDACTED PATH]")
 		: value;
+	// Terminal control sequences are control data, never text: delete them.
+	// Naming them ("[REDACTED CONTROL]") injects a visible stand-in that no
+	// terminal would show, and a renderer that drops the ESC/BEL bytes would
+	// otherwise be left with the sequence's payload as if it were content.
 	const normalized = input
-		.replace(/\x1b](?:[^\x07\x1b]|\x1b(?!\\))*?(?:\x07|\x1b\\)/g, "[REDACTED CONTROL]")
-		.replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, "[REDACTED CONTROL]")
-		.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "[REDACTED CONTROL]")
+		.replace(/\x1b](?:[^\x07\x1b]|\x1b(?!\\))*?(?:\x07|\x1b\\)/g, "")
+		// APC (Pi's `\x1b_pi:c\x07` / `\x1b_pi:/fc\x07` cursor markers) and the
+		// DCS/SOS/PM family, BEL- or ST-terminated with no nested controls.
+		.replace(/\x1b[PX^_][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+		// The same family carrying nested control bytes, ST-terminated.
+		.replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, "")
+		.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
 		.replace(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g, "[REDACTED PEM]")
 		.replace(/("(?:token|password|secret|api_key|apikey|authorization|cookie|private_key|access_token|github_token|[a-z0-9_-]+_token)"\s*:\s*)"(?:\\.|[^"\\])*"/gi, "$1\"[REDACTED]\"")
 		.replace(/\b(Bearer)\s+[^\s]+/gi, "$1 [REDACTED]")
