@@ -23,6 +23,7 @@ import type { PersonaMode } from "./persona-config.ts";
 import { CODEX_PROVIDER, providerNote, USAGE_FETCH_FAILED_NOTE } from "./shell-usage.ts";
 import { FINISHED_STATUSES } from "./agents-protocol.ts";
 import { extensionCommandWorksOverRpc } from "./desktop-command-rpc.ts";
+import { waitingCandidates, type ChildProcess } from "./session-children.ts";
 
 export const DESKTOP_FEED_SCHEMA = "gentle-shell.desktop-feed/v1";
 /** Coalescing window: a burst of changes becomes one write at most this late. */
@@ -48,6 +49,8 @@ export const DESKTOP_FEED_LIMITS = {
 	usageWindows: 4,
 	/** Providers the usage panel lists: the session's own, then its subagent routes. */
 	usageProviders: 8,
+	/** The session's own child processes published; a stuck pipeline needs a handful, not a tree. */
+	children: 64,
 	/** Saved profiles listed, and routing roles listed per profile. */
 	profiles: 20,
 	profileRoles: 40,
@@ -213,6 +216,11 @@ export interface DesktopFeedSnapshot {
 	schema: typeof DESKTOP_FEED_SCHEMA;
 	updatedAt: string;
 	identity: DesktopFeedIdentity;
+	/**
+	 * The session's descendants, oldest first. `null` when the platform or a failed `ps` could
+	 * not tell; see `waiting` for the ones that look stuck rather than busy.
+	 */
+	children: DesktopFeedChild[] | null;
 	project: { cwd: string; branch: string | null; dirty: number | null };
 	model: {
 		id: string | null;
@@ -344,8 +352,34 @@ export function desktopActivityLabel(state: DesktopFeedActivityState, agents: nu
 
 // ---- Raw input the extension collects from the existing owners ----
 
+/**
+ * One process a session is running, as published. Kept apart from `ChildProcess` so the feed can
+ * bound and clip it: the shape a reader depends on is this one, not the reader of `/proc`.
+ */
+export interface DesktopFeedChild {
+	pid: number;
+	ppid: number;
+	/** Seconds since it started. */
+	elapsedSeconds: number;
+	/**
+	 * Cumulative CPU seconds it has consumed. **A high `elapsedSeconds` with `0` here is the
+	 * signature of a process that is waiting, not working** — it is what a plain process list
+	 * cannot say, and the reason this block exists.
+	 */
+	cpuSeconds: number;
+	command: string;
+	/** True when it is old and has burned no CPU: see `waitingCandidates`. */
+	waiting: boolean;
+}
+
 export interface DesktopFeedInput {
 	now: number;
+	/**
+	 * What this session is running, from `lib/session-children.ts`. Absent means "not collected"
+	 * — on Windows, or when the process table could not be read — and publishes `null`, never
+	 * `[]`, because an empty list would claim the session runs nothing.
+	 */
+	children?: readonly ChildProcess[] | null;
 	identity: {
 		sessionId: string;
 		sessionFile: string | undefined;
@@ -618,6 +652,26 @@ function shapeCommands(registry: readonly DesktopFeedCommandInput[]): DesktopFee
 	return { items, truncated };
 }
 
+/**
+ * Shapes the children for the feed: bounded, clipped, and marked.
+ *
+ * `null` and `[]` are different answers and the difference is the whole point: `null` is "this
+ * platform cannot say", `[]` is "this session runs nothing". Reporting one as the other is how a
+ * diagnostic starts lying.
+ */
+function publishChildren(children: readonly ChildProcess[] | null | undefined): DesktopFeedChild[] | null {
+	if (children === null || children === undefined) return null;
+	const waiting = new Set(waitingCandidates(children).map((child) => child.pid));
+	return children.slice(0, DESKTOP_FEED_LIMITS.children).map((child) => ({
+		pid: child.pid,
+		ppid: child.ppid,
+		elapsedSeconds: child.elapsedSeconds,
+		cpuSeconds: child.cpuSeconds,
+		command: clipText(child.command, 512),
+		waiting: waiting.has(child.pid),
+	}));
+}
+
 export function buildDesktopFeedSnapshot(input: DesktopFeedInput): DesktopFeedSnapshot {
 	const { identity, now } = input;
 	const todo = input.todo;
@@ -643,6 +697,7 @@ export function buildDesktopFeedSnapshot(input: DesktopFeedInput): DesktopFeedSn
 			agentDir: resolve(identity.agentDir),
 			herdr: herdrIdentity(identity.env),
 		},
+		children: publishChildren(input.children),
 		project: { cwd: clipText(identity.cwd, 4096), branch: optionalText(input.branch), dirty: input.changes ? input.changes.model.files.length : null },
 		model: {
 			id: optionalText(input.model?.id),

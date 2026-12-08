@@ -47,6 +47,10 @@ import { replayTodo, TODO_DETAILS_KEY, TODO_PROGRESS_EVENT, TODO_TOOL_NAME, type
 import { discoverYoloUiAdapter, SUPER_YOLO_STATUS_TEXT, YOLO_DISPLAY, YOLO_STATUS_TEXT, type YoloUiAdapter } from "../lib/yolo-session-policy.ts";
 import { NOTIFICATION_ATTENTION_EVENT } from "../lib/notification-events.ts";
 import { FINISHED_STATUSES } from "../lib/agents-protocol.ts";
+import { sessionChildren, type ChildProcess } from "../lib/session-children.ts";
+
+/** How long a read of the process table is reused. A stuck command waits for minutes; a few seconds of staleness costs nothing, and re-reading per flush would cost the diagnostic’s own CPU. */
+const CHILDREN_REFRESH_MS = 5_000;
 
 // Gentle Shell Desktop feed (odd/tasks/herdr-desktop.md T4, S2): every live
 // Gentle Shell session keeps one bounded JSON snapshot of what its TUI shows
@@ -99,6 +103,15 @@ function permissionDetail(mode: string): string | undefined {
 interface Live {
 	ctx: ExtensionContext;
 	sessionId: string;
+	/**
+	 * The session's descendants as last read, and when. The feed builder is synchronous and
+	 * `ps` is not, so this is a cache refreshed in the background: see `childrenFor`. `null`
+	 * means "not known" — never read yet, Windows, or `ps` failed.
+	 */
+	children: ChildProcess[] | null;
+	childrenAt: number;
+	/** A `ps` for this session is already in flight; do not start another. */
+	childrenReading: boolean;
 	store: DesktopFeedStore;
 	lastDigest: string | undefined;
 	realCwd: string | undefined;
@@ -257,6 +270,33 @@ export function createDesktopFeedExtension(options: DesktopFeedOptions = {}) {
 		// The snapshot of what the TUI shows now. The flush writes it; the Desktop
 		// RPC session seam (#3319) reads it live. Building has no side effect beyond
 		// the command-registry and stats-fold caches.
+		/**
+		 * Publishes the last read of the session's descendants, kicking a refresh when the value
+		 * has aged out.
+		 *
+		 * The refresh is fire-and-forget rather than awaited because the builder is synchronous
+		 * and every caller of it would have to become async for a diagnostic. A refresh already in
+		 * flight is not started twice, so a burst of flushes costs one `ps`, not one each. The
+		 * first call returns `null` rather than blocking: "not measured yet" is an honest answer,
+		 * and the next flush carries the result.
+		 */
+		const childrenFor = (session: Live): ChildProcess[] | null => {
+			const at = now();
+			// Only while the session is doing something. A quiet session must not spawn `ps`: that
+			// would be a subprocess for nobody, and the first result would change the published
+			// digest and write a feed a quiet session is supposed to leave untouched. The case this
+			// exists for is not quiet — a stuck shell command keeps its turn running.
+			const busy = session.working || session.streaming;
+			if (busy && at - session.childrenAt >= CHILDREN_REFRESH_MS && !session.childrenReading) {
+				session.childrenReading = true;
+				void sessionChildren(process.pid)
+					.then((list) => { session.children = list; session.childrenAt = now(); })
+					.catch(() => { session.children = null; session.childrenAt = now(); })
+					.finally(() => { session.childrenReading = false; });
+			}
+			return session.children;
+		};
+
 		const buildSnapshot = (session: Live): DesktopFeedSnapshot => {
 			const { ctx } = session;
 			const manager = ctx.sessionManager;
@@ -276,6 +316,7 @@ export function createDesktopFeedExtension(options: DesktopFeedOptions = {}) {
 			const commands = session.commands;
 			return buildDesktopFeedSnapshot({
 				now: now(),
+				children: childrenFor(session),
 				identity: {
 					sessionId: session.sessionId,
 					sessionFile: manager.getSessionFile?.(),
@@ -476,6 +517,8 @@ export function createDesktopFeedExtension(options: DesktopFeedOptions = {}) {
 			const session: Live = {
 				ctx, sessionId, store, lastDigest: undefined,
 				realCwd: realpath(ctx.cwd), ancestors: [],
+				// Not read yet: `null` publishes "not known", and the first flush starts the read.
+				children: null, childrenAt: 0, childrenReading: false,
 				working: ctx.isIdle?.() === false, streaming: false, blocked: 0, blockedLabel: undefined, blockedAt: 0,
 				askTool: undefined, askShape: undefined, uiPrompt: undefined, review: undefined, todo,
 				jobs: undefined, agents: undefined, usage: undefined, usageProviders: undefined, usageFollow: undefined, usageEpoch: 0, permission: undefined,

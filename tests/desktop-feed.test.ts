@@ -180,6 +180,9 @@ test("S2: the snapshot carries every TUI field in the v1 schema shape", () => {
 		schema: DESKTOP_FEED_SCHEMA,
 		updatedAt: "2026-11-14T12:00:00.000Z",
 		identity: { sessionId: "sess-1", sessionFile: "/agent/sessions/--w--/s.jsonl", sessionName: "Feed", cwd: "/w", realCwd: "/private/w", pid: 100, ppid: 99, ancestors: [98, 1], mode: "tui", agentDir: "/agent", herdr: { paneId: "t7", env: true } },
+		// No children collected in this fixture: `null`, never `[]`, so a reader cannot mistake
+		// "cannot say" for "runs nothing".
+		children: null,
 		project: { cwd: "/w", branch: "feat/x", dirty: 2 },
 		model: { id: "claude-opus-5-5", provider: "anthropic", effort: "high", profile: { name: "work (session)", tier: "fast" } },
 		persona: null,
@@ -746,4 +749,39 @@ test("S2: desktop RPC jobs answers and events are byte-identical with the feed l
 		running: [{ id: "j1", label: "npm test", startedAt: 1, elapsedMs: withFeed.feed!.jobs!.running[0]!.elapsedMs }],
 		recent: [{ id: "j2", label: "build", status: "exited", startedAt: 2, endedAt: 3, exitCode: 0, elapsedMs: 1 }],
 	});
+});
+
+// The block exists for one reason: a command that waits is not a command that works, and a
+// process list alone cannot say which is which. `timeout` does not end such a wait, because it
+// kills the process it was given and not whoever holds the pipe the reader waits on.
+test("S-children: the snapshot publishes what the session runs and marks what is only waiting", () => {
+	const withChildren = buildDesktopFeedSnapshot(fixtureInput({
+		children: [
+			{ pid: 200, ppid: 100, elapsedSeconds: 4_181, cpuSeconds: 0, command: 'bash -c "timeout 200 cargo test … | tail -20"' },
+			{ pid: 300, ppid: 200, elapsedSeconds: 4_180, cpuSeconds: 0, command: "tail -20" },
+			{ pid: 500, ppid: 200, elapsedSeconds: 40, cpuSeconds: 12.5, command: "cargo build" },
+		],
+	}));
+	assert.deepEqual(withChildren.children?.map((child) => [child.pid, child.waiting]), [
+		[200, true],   // 69 minutes and no CPU: waiting
+		[300, true],
+		[500, false],  // short and burning CPU: working
+	]);
+});
+
+test("S-children: not known is null, and running nothing is an empty list", () => {
+	// Two different answers: a reader must be able to tell a platform that cannot say from a
+	// session that truly runs nothing, or the diagnostic starts lying.
+	assert.equal(buildDesktopFeedSnapshot(fixtureInput({ children: null })).children, null);
+	assert.equal(buildDesktopFeedSnapshot(fixtureInput({ children: undefined })).children, null);
+	assert.deepEqual(buildDesktopFeedSnapshot(fixtureInput({ children: [] })).children, []);
+});
+
+test("S-children: a huge command line is bounded, and the list is capped", () => {
+	const many = Array.from({ length: DESKTOP_FEED_LIMITS.children + 5 }, (_, index) => ({
+		pid: 1000 + index, ppid: 100, elapsedSeconds: 10, cpuSeconds: 1, command: "x".repeat(2_000),
+	}));
+	const published = buildDesktopFeedSnapshot(fixtureInput({ children: many })).children;
+	assert.equal(published?.length, DESKTOP_FEED_LIMITS.children);
+	assert.ok((published?.[0]?.command.length ?? Infinity) <= 512, "a command line is clipped");
 });

@@ -69,6 +69,7 @@ gone or that were not updated for a day. The folder is created `0700` and files
 | Field | Content |
 |---|---|
 | `identity` | `sessionId`, exact `sessionFile`, `sessionName`, `cwd`, `realCwd`, `pid`, `ppid`, `ancestors` (nearest first, best effort: `ps` per hop, or on Windows one process-table read per walk; empty when it cannot be read), `mode`, `agentDir` (absolute agent dir the snapshot lives under), `herdr` (`paneId` from `HERDR_PANE_ID`, `env`) or `null` |
+| `children` | the session's **descendants**, oldest first: `pid`, `ppid`, `elapsedSeconds`, `cpuSeconds`, `command`, `waiting`. `null` when the platform cannot say (Windows, or `ps` failed) — never `[]`, which means it runs nothing. See the notes below the table. |
 | `project` | `cwd`, `branch`, `dirty` (changed files, `null` before the first scan) |
 | `model` | `id`, `provider`, `effort` (thinking level when the model reasons), `profile` `{ name, tier }` |
 | `persona` | the active persona mode (`"gentleman"` or `"neutral"`, read like `/gentle:persona` does), or `null` when it could not be resolved |
@@ -138,7 +139,19 @@ every flush runs on pi's event loop, so the publisher keeps both rare and cheap.
 
 - **Urgent tier (≤ 16 ms):** a question opening or closing (`pendingQuestion`),
   a permission mode change, an `activity.state` transition (idle ↔ working ↔
-  waiting ↔ blocked; S15: the last subagent or job ending moves `waiting` to
+  waiting ↔ blocke
+**`children`, and why it is its own block.** A process with a high `elapsedSeconds` and
+`cpuSeconds` at `0` is **not working — it is waiting**, usually for a pipe whose writer it
+never closed. A plain process list cannot make that distinction: a `cargo build` running for
+twenty minutes also has a high elapsed time, and it is visibly consuming CPU. `waiting` marks
+the old-and-idle rows, so the one a human needs is the one that says so. A `timeout` on such a
+command does not end the wait either, because it kills the process it was given and not whoever
+holds the descriptor — which is why this block exists.
+
+`children` is `null` far more often than empty: on Windows, when `ps` cannot be read, and before
+the first read of a busy session. A quiet session does not spawn a subprocess to describe
+itself, so a reader must treat `null` as "not known", not as "nothing running".
+d; S15: the last subagent or job ending moves `waiting` to
   `idle` at once) are written at once; a desktop prompt being held or released flushes
   at once too (the snapshot has no field of its own for it, so it writes only
   what changed with it). A pending routine write rides along.
