@@ -25,6 +25,7 @@ import { createFeed, ingest, hideThinkingFrom, hasTranscript } from "./feed.js";
 import { palette, sans, R } from "./tokens.js";
 import { header, entries, entry, lane, stateLabel, askCard, askOptions, composer, icon, PERM, ELSEWHERE } from "./ui.js";
 import { sendAction, errorText, safeKeys, terminalFree, tuiCommand, showTerminal, confirm, confirmed, readSnapshot } from "./actions.js";
+import { cleanPromptText } from "./prompt-text.js";
 
 const PAGE = 40; // entries drawn at first; "Show earlier" adds this many
 const TAIL = 300 * 1024; // a session's first paint reads its last TAIL bytes and LINES lines, up to
@@ -378,7 +379,19 @@ export default class GentleChat extends View {
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.input.on("change", (_e, cx) => {
       const before = this.draft;
-      this.draft = this.input.value();
+      // The value can arrive carrying terminal control data: Pi's TUI writes its empty-prompt caret
+      // as APC markers (`\x1b_pi:c\x07` …), and the host hands back what it was given. Painted as
+      // text those read `pi:cpi:fc pi:/fc`, which is what the owner saw in the composer. Cleaned
+      // here, at the one place the field's text becomes the draft, so nothing downstream has to
+      // know the markers exist.
+      const raw = this.input.value();
+      const cleaned = cleanPromptText(raw);
+      if (cleaned !== raw) {
+        // Write it back: leaving the markers in the field keeps them on screen even though the
+        // draft is clean, and then Send would disagree with what is shown.
+        try { this.input.set_value(cleaned); } catch { /* an older host keeps them; the draft is still clean */ }
+      }
+      this.draft = cleaned;
       if (this.draft !== before) { this.slashAt = 0; if (this.slashClosed !== this.draft) this.slashClosed = null; }
       cx.notify();
     });
@@ -504,7 +517,7 @@ export default class GentleChat extends View {
   send(cx) {
     // Enter on the "/" menu runs (or completes) the selected command.
     if (this.slashMenu()) { this.slashPick(this.slashAt, false, cx); return; }
-    const text = this.input.value().trim();
+    const text = cleanPromptText(this.input.value()).trim();
     const address = this.address;
     if (!text || !this.key || this.sending) return;
     if (!address && !this.snap) { this.error = "This session publishes no snapshot; it takes no messages from here."; cx.notify(); return; }
@@ -608,7 +621,7 @@ export default class GentleChat extends View {
     } catch (err) {
       this.error = String(err?.message ?? err);
       this.answered = null;
-      if (answer.text !== undefined && !this.input.value()) this.input.set_value(answer.text);
+      if (answer.text !== undefined && !this.input.value()) this.input.set_value(cleanPromptText(answer.text));
     }
     cx.notify();
   }
@@ -720,8 +733,9 @@ export default class GentleChat extends View {
 
   // Puts `text` in the composer with the caret at its end, and the keyboard on it.
   setDraft(text) {
-    this.input.set_value(text);
-    this.draft = text;
+    const cleaned = cleanPromptText(text);
+    this.input.set_value(cleaned);
+    this.draft = cleaned;
     try { this.input.set_selected_range({ start: text.length, end: text.length }); } catch { /* caret stays */ }
     this.input.focus();
   }
