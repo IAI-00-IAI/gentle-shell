@@ -70,3 +70,45 @@ síntoma en el segundo lector.**
 
 - `lib/native-review-cli.ts` — arreglado y commiteado (`6811f5106`).
 - Composer — **sin arreglar, causa exacta conocida**, pendiente de decidir entre las dos opciones.
+
+---
+
+## Cerrado: `d5e50b7c6`
+
+**Ricardo dio la clave:** *«aparece eso como si fuera el cursor, es puro renderizado»*. **Y lo es.**
+
+**El TUI dibuja el caret del prompt vacío así:**
+
+```
+\x1b_pi:c\x07                  abre el span
+\x1b_pi:fc\x07 \x1b_pi:/fc\x07   el cursor falso y su cierre
+```
+
+**El host devuelve el texto tal como lo recibió.** **El mod pintaba el PAYLOAD del sobre como
+caracteres.** **Quitá ESC y BEL y queda exactamente `pi:cpi:fc pi:/fc` — el informe identificó los
+bytes sin saberlo.**
+
+**Mi nota anterior acertaba el mecanismo y erraba el sitio.** **No es el `Textarea` del host, ni
+falta un limpiador global: los bytes de terminal se vuelven algo que una persona lee en UN sitio —
+el `change` del composer — y ahí se borran.**
+
+**Tres fronteras, no una, porque los marcadores llegaban por tres caminos:**
+
+| Frontera | Por qué |
+|---|---|
+| `change` | el valor del campo se vuelve el draft. **Y ahora se reescribe el campo limpio:** dejarlos dentro los mantendría en pantalla con el draft limpio, y entonces Send discreparía de lo que se ve |
+| `setDraft` | lo usan el menú `/`, los comandos y los cambios de sesión |
+| el envío | lo último que llega a la sesión |
+
+**`prompt-text.js` los borra y conserva tabulador y salto de línea, que son maquetación.** **El orden
+importa: primero las secuencias multi-byte, porque quitar sólo el ESC es lo que deja `pi:c` detrás.**
+**Sin sustituto textual** — el sanitizador de revisión nativa escribía `[REDACTED CONTROL]`, y ése es
+el mismo defecto con otra frase.
+
+**Un test mío estaba mal y el test lo cazó:** un `payload` entre dos APC completos es texto normal y
+sobrevive; sólo se va cada sobre. **Corregido, no ampliado.**
+
+**755 tests de desktop/chat (745 + 10) · árbol idéntico `2c0ace9b…`.**
+
+**Rama `feat/composer-apc-markers` en `IAI-00-IAI/gentle-shell`.** **El push a `Gentleman-Programming`
+sigue dando 403: no es mi repo.**
