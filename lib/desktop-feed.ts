@@ -26,6 +26,16 @@ import { FINISHED_STATUSES } from "./agents-protocol.ts";
 import { extensionCommandWorksOverRpc } from "./desktop-command-rpc.ts";
 
 export const DESKTOP_FEED_SCHEMA = "gentle-shell.desktop-feed/v1";
+/**
+ * Bus channel carrying the background-work projection of a changed snapshot.
+ *
+ * A listener inside the same Pi process (the companion bridge is an extension too)
+ * cannot see the snapshot file change without stat-ing it; this tells it when the
+ * content actually changed. The payload is a bounded projection — identity, jobs,
+ * agents — never the whole snapshot: the rest is display data in the file, and a
+ * consumer that asks for it can read the file.
+ */
+export const DESKTOP_FEED_EVENT = "gentle-ai:desktop-feed";
 /** Coalescing window: a burst of changes becomes one write at most this late. */
 export const DESKTOP_FEED_DEBOUNCE_MS = 250;
 /**
