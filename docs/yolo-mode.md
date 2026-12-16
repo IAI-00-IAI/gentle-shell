@@ -13,6 +13,8 @@ Use `/gentle:yolo` in the interactive primary Pi TUI to choose Normal, Auto, YOL
 
 Invalid arguments leave state unchanged.
 
+Another extension in the same Pi process can read and change the session mode through the permission owner's published host-UI adapter — channel `gentle:yolo:host-ui`. The channel, the adapter shape and its stability promise are [the YOLO host-UI adapter](yolo-host-ui.md).
+
 The Session command palette also includes YOLO. Interactive selection requires an eligible primary TUI, live session identity and identifiable workspace. Outside Git, the canonical workspace directory supplies identity. There is no model-callable activation tool. `/gentle:mode default yolo` optionally saves a trusted user-global default for new primary sessions; `/gentle:mode default normal` removes that elevated default. Neither command changes the current mode.
 
 ## Super Yolo

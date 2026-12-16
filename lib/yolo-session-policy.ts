@@ -82,7 +82,14 @@ const HUMAN_ACTION = { on: "on", off: "off", toggle: "" } as const;
 type HumanAction = (typeof HUMAN_ACTION)[keyof typeof HUMAN_ACTION];
 export const YOLO_DISPLAY = { on: "ON", off: "OFF", unavailable: "UNAVAILABLE" } as const;
 export type YoloDisplay = (typeof YOLO_DISPLAY)[keyof typeof YOLO_DISPLAY];
-const HOST_UI_CHANNEL = "gentle:yolo:host-ui";
+/**
+ * Published host-UI service channel: emit `{ context, respond }` and the owner
+ * answers with a `YoloUiAdapter`. The name, the request shape and the adapter
+ * shape are a contract for other extensions in this process — see
+ * docs/yolo-host-ui.md. Exporting it here keeps the contract and its doc one
+ * rename away from the code that enforces it.
+ */
+export const HOST_UI_CHANNEL = "gentle:yolo:host-ui";
 const DISCOVERY_TIMEOUT_MS = 100;
 export interface YoloUiAdapter {
 	read(): Promise<YoloDisplay>;
