@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createDesktopFeedExtension } from "../extensions/gentle-desktop-feed.ts";
-import { buildDesktopFeedSnapshot, type DesktopFeedInput, type DesktopFeedSnapshot, type DesktopFeedTimers } from "../lib/desktop-feed.ts";
+import { buildDesktopFeedSnapshot, DESKTOP_FEED_EVENT, type DesktopFeedInput, type DesktopFeedSnapshot, type DesktopFeedTimers } from "../lib/desktop-feed.ts";
 import { createDesktopFeedStore, desktopFeedFile } from "../lib/desktop-feed-store.ts";
 import { DESKTOP_AGENTS_SERVICE_CHANNEL, DESKTOP_AGENTS_SERVICE_SCHEMA, type DesktopAgentEntry } from "../lib/desktop-rpc-agents.ts";
 import { DESKTOP_JOBS_SERVICE_CHANNEL, DESKTOP_JOBS_SERVICE_SCHEMA, type DesktopJobEntry } from "../lib/desktop-rpc-jobs.ts";
@@ -123,6 +123,10 @@ function harness(t: test.TestContext) {
 		getThinkingLevel: () => "high",
 	} as unknown as ExtensionAPI;
 	const fire = (name: string, event: unknown, ctx: unknown) => { for (const fn of handlers.get(name) ?? []) fn(event, ctx); };
+	// Every snapshot change is announced on the bus with a bounded background-work
+	// projection, for an in-process listener that cannot see the file change.
+	const emitted: Array<{ digest: string; identity: { sessionId: string }; jobs: DesktopFeedSnapshot["jobs"]; agents: DesktopFeedSnapshot["agents"] }> = [];
+	pi.events.on(DESKTOP_FEED_EVENT, (data) => emitted.push(data as never));
 	// The agents and jobs owners answer discovery on the bus, as gentle-agents does.
 	const owners = { agents: [] as DesktopAgentEntry[], jobs: [] as DesktopJobEntry[], agentObservers: new Set<(id: string) => void>(), jobObservers: new Set<(id: string) => void>() };
 	pi.events.on(DESKTOP_AGENTS_SERVICE_CHANNEL, (payload) => (payload as { respond(service: unknown): void }).respond({
@@ -160,7 +164,7 @@ function harness(t: test.TestContext) {
 	};
 	const file = desktopFeedFile(agentDir, "sess-1");
 	return {
-		owners, clock, writes, ctx, fire,
+		owners, clock, writes, ctx, fire, emitted,
 		read: () => JSON.parse(readFileSync(file, "utf8")) as DesktopFeedSnapshot,
 		async start() { fire("session_start", { reason: "startup" }, ctx); for (let i = 0; i < 3; i++) { await settle(); clock.advance(20_000); } },
 		work() { idle = false; fire("agent_start", {}, ctx); },
@@ -194,6 +198,21 @@ test("S15: background subagents keep a settled session waiting; working → wait
 	assert.equal(h.read().activity.state, "idle", "waiting → idle within 50 ms");
 	assert.equal(h.writes.length, before + 1);
 	assert.equal(h.read().activity.label, "Idle");
+});
+
+test("S15: a changed digest is announced on the bus, unchanged digests are not", async (t) => {
+	const h = harness(t);
+	await h.start();
+	h.emitted.length = 0;
+	await h.changeJobs([job("j1", "running")]);
+	h.clock.advance(1100);
+	const announced = h.emitted[h.emitted.length - 1];
+	assert.equal(announced?.identity?.sessionId, "sess-1", "the bus event carries the session identity");
+	assert.equal(announced?.jobs?.running.length, 1, "and the same background-work projection the file has");
+	assert.equal(typeof announced?.digest, "string");
+	const before = h.emitted.length;
+	h.clock.advance(20_000);
+	assert.equal(h.emitted.length, before, "a flush that changes nothing announces nothing");
 });
 
 test("S15: a background job alone keeps the session waiting, and its end publishes at once", async (t) => {

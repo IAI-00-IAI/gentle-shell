@@ -9,6 +9,7 @@ import {
 	clipText,
 	createDesktopFeedScheduler,
 	desktopActivityState,
+	DESKTOP_FEED_EVENT,
 	DESKTOP_FEED_LIMITS,
 	DESKTOP_FEED_QUESTION_TOOLS,
 	desktopFeedDigest,
@@ -331,6 +332,11 @@ export function createDesktopFeedExtension(options: DesktopFeedOptions = {}) {
 				for (const observer of [...snapshotObservers]) {
 					try { observer(session.sessionId, snapshot); } catch { /* an observer never breaks the feed */ }
 				}
+				// Same signal on the bus, for an in-process listener that does not subscribe
+				// to the extension object. Fires only after the digest changed above.
+				try {
+					pi.events?.emit(DESKTOP_FEED_EVENT, { digest, identity: snapshot.identity, jobs: snapshot.jobs, agents: snapshot.agents });
+				} catch { /* a listener never breaks the feed */ }
 				if (session.store.write(snapshot)) session.lastDigest = digest;
 			} catch { /* The feed is display data: it never interrupts Pi. */ }
 		};

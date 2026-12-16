@@ -165,6 +165,22 @@ characters; free text is cut at 500 characters (questions at 2000,
 paths at 1000/4096) and stripped of control characters. Readers should ignore an
 unknown `schema`.
 
+## The change event on the bus
+
+A reader inside the same Pi process — the companion bridge is an extension too — cannot see
+the snapshot file change without stat-ing it. When a flush publishes a **new digest**, the
+extension also emits one event on `pi.events`:
+
+```ts
+channel  gentle-ai:desktop-feed
+payload  { digest, identity, jobs, agents }   // the same objects the file carries, nothing else
+```
+
+It fires only after the digest differs from the last published one, so a quiet session
+emits nothing — the same rule the file follows. The payload is bounded on purpose: the rest
+of the snapshot is display data the file already holds, and a consumer that needs it can
+read the file. Treat the event like the file: it is display data, never authority.
+
 ## Performance
 
 S13 (`odd/tasks/herdr-desktop.md`): every write wakes every desktop reader, and
