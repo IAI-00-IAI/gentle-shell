@@ -6,7 +6,7 @@ import fsPromises from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { registerYoloSessionPolicy, discoverYoloUiAdapter } from "../lib/yolo-session-policy.ts";
+import { registerYoloSessionPolicy, discoverYoloUiAdapter, HOST_UI_CHANNEL } from "../lib/yolo-session-policy.ts";
 import { isPermissionMode, parsePermissionModePolicyFile, resolvePermissionModePolicy, writePermissionModePolicy, permissionModePolicyFile, PERMISSION_MODE_SCHEMA } from "../lib/permission-mode-policy.ts";
 
 function fixture(t: test.TestContext) {
@@ -200,4 +200,22 @@ test("super-yolo is a valid saved and parsed permission mode", t => {
  const path = writePermissionModePolicy("super-yolo", options);
  assert.equal(parsePermissionModePolicyFile(readFileSync(path, "utf8")), "super-yolo");
  assert.equal(resolvePermissionModePolicy(options).mode, "super-yolo");
+});
+
+test("the host-UI channel is a published contract: exported name, literal channel, documented shape", t => {
+ const options = fixture(t), h = host(options.gentlePiConfigHome);
+ assert.equal(HOST_UI_CHANNEL, "gentle:yolo:host-ui");
+ let adapter: unknown;
+ h.pi.events.emit(HOST_UI_CHANNEL, { context: h.context, respond: (value: unknown) => { adapter = value; } });
+ assert.ok(adapter, "the owner answers on HOST_UI_CHANNEL");
+ const shaped = adapter as Record<string, unknown>;
+ for (const member of ["read", "toggle", "observe", "dispose"]) assert.equal(typeof shaped[member], "function", `required adapter member ${member}`);
+ const doc = readFileSync(join(import.meta.dirname, "..", "docs", "yolo-host-ui.md"), "utf8");
+ assert.ok(doc.includes(HOST_UI_CHANNEL), "the contract doc names the channel");
+ for (const member of ["read", "toggle", "observe", "dispose", "setMode", "readSnapshot", "readMode", "readDefault", "saveDefault"]) {
+  assert.ok(doc.includes(member), `the contract doc describes ${member}`);
+ }
+ for (const level of ["normal", "auto", "yolo", "super-yolo"]) assert.ok(doc.includes(level), `the contract doc lists ${level}`);
+ assert.ok(/100 ms/.test(doc), "the contract doc states the discovery budget");
+ assert.ok(/contract/i.test(doc) && /stability/i.test(doc), "the contract doc states stability");
 });
